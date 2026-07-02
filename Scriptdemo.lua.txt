@@ -1,0 +1,557 @@
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+local VirtualUser = game:GetService("VirtualUser")
+
+-- ==================== CẤU HÌNH ====================
+local Config = {
+    aimbotEnabled = false,
+    teamCheck = false,
+    wallCheck = false,
+    blatantMode = false,
+    smoothness = 0.2,
+    aimRadius = 150,
+    autoShoot = true,        -- Bắn tự động
+    shootKey = Enum.KeyCode.LeftControl,  -- Phím bắn thủ công
+    targetMode = "Closest",   -- "Closest" hoặc "Cursor"
+}
+
+-- ==================== BIẾN THEO DÕI MỤC TIÊU ====================
+local currentTarget = nil
+local targetUserId = nil  -- Lưu UserId để chống đổi tên
+
+-- ==================== TẠO NÚT VÒNG TRÒN ====================
+local CircleGui = Instance.new("ScreenGui")
+CircleGui.Parent = game.CoreGui
+CircleGui.Name = "CircleToggleGui"
+CircleGui.ResetOnSpawn = false
+
+-- Nút chính
+local CircleButton = Instance.new("Frame")
+CircleButton.Parent = CircleGui
+CircleButton.Size = UDim2.new(0, 60, 0, 60)
+CircleButton.Position = UDim2.new(0.02, 0, 0.5, -30)
+CircleButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+CircleButton.BackgroundTransparency = 0.2
+CircleButton.ZIndex = 10
+
+local Corner = Instance.new("UICorner")
+Corner.Parent = CircleButton
+Corner.CornerRadius = UDim.new(1, 0)
+
+-- Viền sáng
+local GlowBorder = Instance.new("Frame")
+GlowBorder.Parent = CircleButton
+GlowBorder.Size = UDim2.new(1.2, 0, 1.2, 0)
+GlowBorder.Position = UDim2.new(-0.1, 0, -0.1, 0)
+GlowBorder.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+GlowBorder.BackgroundTransparency = 0.8
+GlowBorder.ZIndex = 9
+
+local BorderCorner = Instance.new("UICorner")
+BorderCorner.Parent = GlowBorder
+BorderCorner.CornerRadius = UDim.new(1, 0)
+
+-- Chữ trạng thái
+local StatusText = Instance.new("TextLabel")
+StatusText.Parent = CircleButton
+StatusText.Size = UDim2.new(1, 0, 1, 0)
+StatusText.BackgroundTransparency = 1
+StatusText.Text = "OFF"
+StatusText.TextColor3 = Color3.fromRGB(255, 255, 255)
+StatusText.Font = Enum.Font.GothamBold
+StatusText.TextSize = 14
+StatusText.TextScaled = true
+StatusText.ZIndex = 11
+
+-- Hiệu ứng Ripple
+local Ripple = Instance.new("Frame")
+Ripple.Parent = CircleButton
+Ripple.Size = UDim2.new(0, 0, 0, 0)
+Ripple.Position = UDim2.new(0.5, -30, 0.5, -30)
+Ripple.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+Ripple.BackgroundTransparency = 0.9
+Ripple.ZIndex = 8
+Ripple.Visible = false
+
+local RippleCorner = Instance.new("UICorner")
+RippleCorner.Parent = Ripple
+RippleCorner.CornerRadius = UDim.new(1, 0)
+
+-- Vòng tròn FOV
+local FOVCircle = Instance.new("ImageLabel")
+FOVCircle.Parent = CircleGui
+FOVCircle.Size = UDim2.new(0, Config.aimRadius*2, 0, Config.aimRadius*2)
+FOVCircle.Position = UDim2.new(0.5, -Config.aimRadius, 0.5, -Config.aimRadius)
+FOVCircle.BackgroundTransparency = 1
+FOVCircle.Image = "rbxassetid://3926305904"
+FOVCircle.ImageColor3 = Color3.fromRGB(255, 255, 255)
+FOVCircle.ImageTransparency = 0.9
+FOVCircle.Visible = false
+FOVCircle.ZIndex = 5
+
+-- Hàm Ripple
+local function playRipple()
+    Ripple.Visible = true
+    Ripple.Size = UDim2.new(0, 0, 0, 0)
+    Ripple.BackgroundTransparency = 0.7
+    
+    local tweenSize = TweenService:Create(Ripple, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = UDim2.new(0, 120, 0, 120),
+        BackgroundTransparency = 1
+    })
+    
+    tweenSize:Play()
+    tweenSize.Completed:Connect(function()
+        Ripple.Visible = false
+        Ripple.Size = UDim2.new(0, 0, 0, 0)
+    end)
+end
+
+-- ==================== HÀM CẬP NHẬT TRẠNG THÁI ====================
+local function updateAimbotState(state)
+    Config.aimbotEnabled = state
+    
+    if state then
+        CircleButton.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+        StatusText.Text = "ON"
+        GlowBorder.BackgroundTransparency = 0.5
+        GlowBorder.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+        FOVCircle.Visible = true
+    else
+        CircleButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+        StatusText.Text = "OFF"
+        GlowBorder.BackgroundTransparency = 0.8
+        GlowBorder.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        FOVCircle.Visible = false
+        currentTarget = nil
+        targetUserId = nil
+    end
+    
+    -- Cập nhật nút trong menu
+    local aimButton = MainFrame:FindFirstChild("AimbotButton")
+    if aimButton and aimButton:IsA("TextButton") then
+        aimButton.Text = "🎯 Aimbot " .. (state and "[ON]" or "[OFF]")
+        aimButton.BackgroundColor3 = state and Color3.fromRGB(0, 180, 0) or Color3.fromRGB(50, 50, 50)
+    end
+end
+
+-- Click nút tròn
+CircleButton.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        playRipple()
+        updateAimbotState(not Config.aimbotEnabled)
+    end
+end)
+
+-- ==================== TẠO MENU CHÍNH ====================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Parent = game.CoreGui
+ScreenGui.Name = "AimbotHubGui"
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Parent = ScreenGui
+MainFrame.Size = UDim2.new(0, 320, 0, 450)
+MainFrame.Position = UDim2.new(0.5, -160, 0.3, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+MainFrame.BorderSizePixel = 2
+MainFrame.BorderColor3 = Color3.fromRGB(255, 0, 0)
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Visible = true
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.Parent = MainFrame
+MainCorner.CornerRadius = UDim.new(0, 8)
+
+-- Tiêu đề
+local Title = Instance.new("TextLabel")
+Title.Parent = MainFrame
+Title.Size = UDim2.new(1, 0, 0, 35)
+Title.Position = UDim2.new(0, 0, 0, 0)
+Title.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.Text = "🔫 AIMBOT HUB v3.0"
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 18
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.Parent = Title
+TitleCorner.CornerRadius = UDim.new(0, 8)
+
+-- Nút đóng
+local CloseButton = Instance.new("TextButton")
+CloseButton.Parent = Title
+CloseButton.Size = UDim2.new(0, 30, 0, 30)
+CloseButton.Position = UDim2.new(1, -35, 0, 2)
+CloseButton.BackgroundTransparency = 1
+CloseButton.Text = "✕"
+CloseButton.TextColor3 = Color3.fromRGB(255, 100, 100)
+CloseButton.Font = Enum.Font.GothamBold
+CloseButton.TextSize = 18
+CloseButton.ZIndex = 2
+
+CloseButton.MouseButton1Click:Connect(function()
+    MainFrame.Visible = false
+end)
+
+-- ==================== HÀM TẠO UI ====================
+local function createToggle(text, yPos, configKey, callback)
+    local button = Instance.new("TextButton")
+    button.Parent = MainFrame
+    button.Size = UDim2.new(0.9, 0, 0, 32)
+    button.Position = UDim2.new(0.05, 0, 0, yPos)
+    button.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    button.BorderSizePixel = 1
+    button.BorderColor3 = Color3.fromRGB(80, 80, 80)
+    button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    button.Text = text .. " [OFF]"
+    button.Font = Enum.Font.Gotham
+    button.TextSize = 14
+    button.Name = configKey .. "Button"
+    
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.Parent = button
+    btnCorner.CornerRadius = UDim.new(0, 4)
+
+    local toggled = false
+    button.MouseButton1Click:Connect(function()
+        toggled = not toggled
+        button.Text = text .. (toggled and " [ON]" or " [OFF]")
+        button.BackgroundColor3 = toggled and Color3.fromRGB(0, 180, 0) or Color3.fromRGB(50, 50, 50)
+        if callback then
+            callback(toggled)
+        end
+    end)
+    return button
+end
+
+-- ==================== TẠO CÁC NÚT CHỨC NĂNG ====================
+-- Nút Aimbot
+local aimButton = Instance.new("TextButton")
+aimButton.Parent = MainFrame
+aimButton.Size = UDim2.new(0.9, 0, 0, 32)
+aimButton.Position = UDim2.new(0.05, 0, 0, 40)
+aimButton.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+aimButton.BorderSizePixel = 1
+aimButton.BorderColor3 = Color3.fromRGB(80, 80, 80)
+aimButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+aimButton.Text = "🎯 Aimbot [OFF]"
+aimButton.Font = Enum.Font.Gotham
+aimButton.TextSize = 14
+aimButton.Name = "AimbotButton"
+
+local aimBtnCorner = Instance.new("UICorner")
+aimBtnCorner.Parent = aimButton
+aimBtnCorner.CornerRadius = UDim.new(0, 4)
+
+aimButton.MouseButton1Click:Connect(function()
+    updateAimbotState(not Config.aimbotEnabled)
+end)
+
+-- Các nút khác
+createToggle("👥 Team Check", 77, "TeamCheck", function(state) 
+    Config.teamCheck = state 
+end)
+
+createToggle("🧱 Wall Check", 114, "WallCheck", function(state) 
+    Config.wallCheck = state 
+end)
+
+createToggle("⚡ Blatant Mode", 151, "BlatantMode", function(state) 
+    Config.blatantMode = state 
+end)
+
+-- Toggle Auto Shoot
+createToggle("🔫 Auto Shoot", 188, "AutoShoot", function(state) 
+    Config.autoShoot = state 
+end)
+
+-- Thanh trượt Smoothness
+local smoothnessLabel = Instance.new("TextLabel")
+smoothnessLabel.Parent = MainFrame
+smoothnessLabel.Size = UDim2.new(0.9, 0, 0, 22)
+smoothnessLabel.Position = UDim2.new(0.05, 0, 0, 225)
+smoothnessLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+smoothnessLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+smoothnessLabel.Text = "🔄 Smoothness: " .. Config.smoothness
+smoothnessLabel.Font = Enum.Font.Gotham
+smoothnessLabel.TextSize = 13
+
+local smoothnessSlider = Instance.new("TextBox")
+smoothnessSlider.Parent = MainFrame
+smoothnessSlider.Size = UDim2.new(0.9, 0, 0, 28)
+smoothnessSlider.Position = UDim2.new(0.05, 0, 0, 249)
+smoothnessSlider.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+smoothnessSlider.TextColor3 = Color3.fromRGB(255, 255, 255)
+smoothnessSlider.Text = tostring(Config.smoothness)
+smoothnessSlider.Font = Enum.Font.Gotham
+smoothnessSlider.TextSize = 14
+
+local sliderCorner = Instance.new("UICorner")
+sliderCorner.Parent = smoothnessSlider
+sliderCorner.CornerRadius = UDim.new(0, 4)
+
+smoothnessSlider.FocusLost:Connect(function()
+    local val = tonumber(smoothnessSlider.Text)
+    if val and val >= 0 and val <= 1 then
+        Config.smoothness = val
+        smoothnessLabel.Text = "🔄 Smoothness: " .. Config.smoothness
+    else
+        smoothnessSlider.Text = tostring(Config.smoothness)
+    end
+end)
+
+-- Thanh trượt FOV
+local fovLabel = Instance.new("TextLabel")
+fovLabel.Parent = MainFrame
+fovLabel.Size = UDim2.new(0.9, 0, 0, 22)
+fovLabel.Position = UDim2.new(0.05, 0, 0, 282)
+fovLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+fovLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+fovLabel.Text = "👁️ FOV Radius: " .. Config.aimRadius
+fovLabel.Font = Enum.Font.Gotham
+fovLabel.TextSize = 13
+
+local fovSlider = Instance.new("TextBox")
+fovSlider.Parent = MainFrame
+fovSlider.Size = UDim2.new(0.9, 0, 0, 28)
+fovSlider.Position = UDim2.new(0.05, 0, 0, 306)
+fovSlider.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+fovSlider.TextColor3 = Color3.fromRGB(255, 255, 255)
+fovSlider.Text = tostring(Config.aimRadius)
+fovSlider.Font = Enum.Font.Gotham
+fovSlider.TextSize = 14
+
+local fovSliderCorner = Instance.new("UICorner")
+fovSliderCorner.Parent = fovSlider
+fovSliderCorner.CornerRadius = UDim.new(0, 4)
+
+fovSlider.FocusLost:Connect(function()
+    local val = tonumber(fovSlider.Text)
+    if val and val >= 50 and val <= 500 then
+        Config.aimRadius = val
+        fovLabel.Text = "👁️ FOV Radius: " .. Config.aimRadius
+        FOVCircle.Size = UDim2.new(0, Config.aimRadius*2, 0, Config.aimRadius*2)
+        FOVCircle.Position = UDim2.new(0.5, -Config.aimRadius, 0.5, -Config.aimRadius)
+    else
+        fovSlider.Text = tostring(Config.aimRadius)
+    end
+end)
+
+-- Thông tin phím tắt
+local HotkeyInfo = Instance.new("TextLabel")
+HotkeyInfo.Parent = MainFrame
+HotkeyInfo.Size = UDim2.new(0.9, 0, 0, 20)
+HotkeyInfo.Position = UDim2.new(0.05, 0, 0, 340)
+HotkeyInfo.BackgroundTransparency = 1
+HotkeyInfo.TextColor3 = Color3.fromRGB(150, 150, 150)
+HotkeyInfo.Text = "⌨️ K: Menu | Z: Toggle | Ctrl: Bắn"
+HotkeyInfo.Font = Enum.Font.Gotham
+HotkeyInfo.TextSize = 12
+HotkeyInfo.TextScaled = true
+
+-- Phiên bản
+local VersionInfo = Instance.new("TextLabel")
+VersionInfo.Parent = MainFrame
+VersionInfo.Size = UDim2.new(0.9, 0, 0, 20)
+VersionInfo.Position = UDim2.new(0.05, 0, 0, 365)
+VersionInfo.BackgroundTransparency = 1
+VersionInfo.TextColor3 = Color3.fromRGB(100, 100, 100)
+VersionInfo.Text = "v3.0 - Auto Shoot + Chống đổi tên ✅"
+VersionInfo.Font = Enum.Font.Gotham
+VersionInfo.TextSize = 11
+VersionInfo.TextScaled = true
+
+-- ==================== HÀM BẮN ====================
+local function shoot()
+    if not Config.autoShoot then return end
+    if not currentTarget then return end
+    
+    local character = currentTarget.Character
+    if not character then 
+        currentTarget = nil
+        targetUserId = nil
+        return 
+    end
+    
+    local humanoid = character:FindFirstChild("Humanoid")
+    if not humanoid then return end
+    if humanoid.Health <= 0 then 
+        currentTarget = nil
+        targetUserId = nil
+        return 
+    end
+    
+    -- Bắn bằng VirtualUser (click chuột)
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new(0, 0), Camera.CFrame.Position)
+end
+
+-- ==================== CHỨC NĂNG AIMBOT ====================
+local function getClosestTarget()
+    if not Camera then return nil end
+    
+    local closest = nil
+    local closestDist = Config.aimRadius
+    local center = Camera.CFrame.Position
+    local viewportSize = Camera.ViewportSize
+    local centerScreen = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+    
+    -- Nếu đang có mục tiêu còn sống, ưu tiên giữ
+    if currentTarget and currentTarget.Character then
+        local humanoid = currentTarget.Character:FindFirstChild("Humanoid")
+        if humanoid and humanoid.Health > 0 then
+            local head = currentTarget.Character:FindFirstChild("Head")
+            if head then
+                local headPos = head.Position
+                local screenPos, onScreen = Camera:WorldToViewportPoint(headPos)
+                if onScreen then
+                    local dist = (Vector2.new(screenPos.X, screenPos.Y) - centerScreen).Magnitude
+                    if dist <= Config.aimRadius then
+                        return currentTarget
+                    end
+                end
+            end
+        else
+            currentTarget = nil
+            targetUserId = nil
+        end
+    end
+
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            -- Kiểm tra Team
+            if Config.teamCheck and player.Team == LocalPlayer.Team then
+                continue
+            end
+            
+            local character = player.Character
+            if character and character:FindFirstChild("Head") then
+                local humanoid = character:FindFirstChild("Humanoid")
+                if humanoid and humanoid.Health <= 0 then
+                    continue  -- Bỏ qua người chết
+                end
+                
+                local headPos = character.Head.Position
+                local origin = Camera.CFrame.Position
+                
+                -- Kiểm tra trong FOV
+                local screenPos, onScreen = Camera:WorldToViewportPoint(headPos)
+                if onScreen then
+                    local distToCenter = (Vector2.new(screenPos.X, screenPos.Y) - centerScreen).Magnitude
+                    if distToCenter <= Config.aimRadius then
+                        local distance = (headPos - origin).Magnitude
+                        
+                        if distance < closestDist then
+                            -- Kiểm tra tường
+                            if Config.wallCheck then
+                                local direction = (headPos - origin).unit * distance
+                                local params = RaycastParams.new()
+                                params.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
+                                params.FilterType = Enum.RaycastFilterType.Blacklist
+                                local result = workspace:Raycast(origin, direction, params)
+                                if result and result.Instance and result.Instance:IsDescendantOf(character) then
+                                    closest = player
+                                    closestDist = distance
+                                end
+                            else
+                                closest = player
+                                closestDist = distance
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+-- ==================== VÒNG LẶP CHÍNH ====================
+local lastTime = 0
+RunService.RenderStepped:Connect(function(deltaTime)
+    if not Config.aimbotEnabled then 
+        currentTarget = nil
+        targetUserId = nil
+        return 
+    end
+    
+    lastTime = lastTime + deltaTime
+    if lastTime < 0.016 then return end
+    lastTime = 0
+    
+    -- Tìm mục tiêu
+    local target = getClosestTarget()
+    
+    if target and target.Character and target.Character:FindFirstChild("Head") then
+        local humanoid = target.Character:FindFirstChild("Humanoid")
+        if humanoid and humanoid.Health > 0 then
+            currentTarget = target
+            targetUserId = target.UserId
+            
+            local targetHead = target.Character.Head.Position
+            local speed = Config.blatantMode and 0.8 or Config.smoothness
+            
+            -- Aim vào đầu
+            Camera.CFrame = Camera.CFrame:Lerp(
+                CFrame.new(Camera.CFrame.Position, targetHead),
+                speed
+            )
+            
+            -- Tự động bắn
+            if Config.autoShoot then
+                shoot()
+            end
+            
+            -- Đổi màu vòng tròn khi có mục tiêu
+            if FOVCircle then
+                FOVCircle.ImageColor3 = Color3.fromRGB(0, 255, 0)
+            end
+        else
+            currentTarget = nil
+            targetUserId = nil
+            if FOVCircle then
+                FOVCircle.ImageColor3 = Color3.fromRGB(255, 255, 255)
+            end
+        end
+    else
+        if FOVCircle then
+            FOVCircle.ImageColor3 = Color3.fromRGB(255, 255, 255)
+        end
+    end
+end)
+
+-- ==================== PHÍM TẮT ====================
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    -- Phím K: Menu
+    if input.KeyCode == Enum.KeyCode.K then
+        MainFrame.Visible = not MainFrame.Visible
+    end
+    
+    -- Phím Z: Toggle Aimbot
+    if input.KeyCode == Enum.KeyCode.Z then
+        updateAimbotState(not Config.aimbotEnabled)
+    end
+    
+    -- Phím Ctrl: Bắn thủ công
+    if input.KeyCode == Enum.KeyCode.LeftControl then
+        if Config.aimbotEnabled and currentTarget then
+            shoot()
+        end
+    end
+end)
+
+-- ==================== THEO DÕI NGƯỜI CHƠI ĐỔI TÊN ====================
+Players.PlayerRemoving:Connect(function(player)
+    if currentTarget and currentTarget.UserId == player.UserId then
+        currentTarget = nil
+        targetUserId = nil
+    end
+end)
